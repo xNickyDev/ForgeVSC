@@ -7,10 +7,11 @@ async function main() {
     if (!BASE_URL) throw new Error(`Missing "GUIDES_BASE_URL" secret.`)
     if (!API_KEY) throw new Error(`Missing "GUIDES_API_KEY" secret.`)
 
-    const res = await fetch(BASE_URL + "?limit=none", {
+    const res = await fetch(BASE_URL + "?include_content=true&parse_previews=true&limit=-1", {
         headers: {
             "Accept": "application/json",
-            "Password": API_KEY
+            "Content-Type": "application/json",
+            "X-API-Key": API_KEY
         }
     })
     if (!res.ok) {

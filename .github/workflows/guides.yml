@@ -38,27 +38,31 @@ jobs:
           test -s guides.json
 
       - name: Publish to metadata branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
           rm -rf .publish
-          mkdir -p .publish
-          cp guides.json .publish/guides.json
+          mkdir -p .publish/v1
+
+          cp guides.json .publish/v1/guides.json
 
           cd .publish
           git init
-          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
 
           if git fetch origin metadata 2>/dev/null; then
-            git checkout origin/metadata -- guides.json 2>/dev/null || true
+            git checkout origin/metadata -- . 2>/dev/null || true
           fi
 
-          if [ -f guides.json ] && diff -q guides.json ../guides.json > /dev/null 2>&1; then
+          mkdir -p v1
+          cp ../guides.json v1/guides.json
+
+          if git diff --quiet -- v1/guides.json; then
             echo "Data unchanged, skipping publish"
             exit 0
           fi
-
-          cp ../guides.json guides.json
 
           git checkout --orphan metadata
           git add -A

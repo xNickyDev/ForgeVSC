@@ -1,6 +1,6 @@
 {
-  "command.searchGuides.title": "Αναζήτηση Οδηγών",
   "command.reloadGuideMetadata.title": "Ανανέωση Οδηγών",
+  "command.searchGuides.title": "Αναζήτηση Οδηγών",
   "command.openGuide.title": "Άνοιγμα Οδηγού",
   "command.favoriteGuide.title": "Προσθήκη στα Αγαπημένα",
   "command.unfavoriteGuide.title": "Αφαίρεση από τα Αγαπημένα",

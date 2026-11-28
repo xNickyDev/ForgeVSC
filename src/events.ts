@@ -198,7 +198,10 @@ export function registerEventHover(ctx: vscode.ExtensionContext) {
                             if (sourceUrl) links.push(`[$(github) ${vscode.l10n.t("Source")}](${sourceUrl})`)
                             const guide = await findGuide({ targetType: "event", targetName: name })
                             const pkgName = guide?.packageName || getPackageName(source)
-                            if (pkgName) links.push(`[$(extensions) ${vscode.l10n.t("Documentation")}](${DocsUrl}event/${name}?p=${pkgName})`)
+                            if (pkgName) {
+                                const pkg = guide?.packageId || pkgName.toLowerCase()
+                                links.push(`[$(extensions) ${vscode.l10n.t("Documentation")}](${DocsUrl}/packages/${pkg}/events/${name})`)
+                            }
                             if (guide) {
                                 const cmd = vscode.Uri.parse(
                                     `command:forgevsc.previewGuide?${encodeURIComponent(JSON.stringify([guide.id]))}`

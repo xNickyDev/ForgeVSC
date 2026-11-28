@@ -3,8 +3,8 @@
 * Copyright © 2026 BotForge
 */
 
-import MarkdownIt, { MarkdownIt as Markdown } from "markdown-it"
-import { DocsUrl, getExtensionConfig, getGuides, isEscaped, Logger, resolveColor } from "."
+import MarkdownIt from "markdown-it"
+import { getExtensionConfig, getGuides, isEscaped, Logger, resolveColor } from "."
 import * as vscode from "vscode"
 
 import hljs from "highlight.js/lib/core"
@@ -12,72 +12,86 @@ import javascript from "highlight.js/lib/languages/javascript"
 import typescript from "highlight.js/lib/languages/typescript"
 import json from "highlight.js/lib/languages/json"
 
-export const GuideTypes = ["specific", "dedicated"] as const
-export const GuideTargetTypes = ["function", "event", "enum", "none"] as const
+type Markdown = InstanceType<typeof MarkdownIt>
+type TabsEnv = {
+    tabGroups?: number
+    tabMax?: number
+}
+
+export const GuideTypes = ["target", "dedicated"] as const
+export const GuideTargetTypes = ["function", "event", "enum"] as const
+export const GuideUserRoles = ["user", "reviewer", "staff", "moderator", "admin"] as const
 
 export type GuideType = typeof GuideTypes[number]
 export type GuideTargetType = typeof GuideTargetTypes[number]
+export type GuideUserRole = typeof GuideUserRoles[number]
 export type GuideUser = {
-    id: number
+    id: string | null
     username: string
-    discordId: string
-    role: string
-    Label: string
-    avatarUrl: string
+    name: string
+    avatar: string
+    role: GuideUserRole
+    label: string | null
 }
 export type GuideContributor = GuideUser & {
-    isOriginalAuthor: boolean
+    revisions: number
+    firstAt: string
+    lastAt: string
+}
+export type GuideReviewer = GuideUser & {
+    reviewedAt: string
 }
 export type GuideMetadata = {
-    id: number
-    referenceId: number
+    id: string
+    slug: string
     guideType: GuideType
-    packageName: string
-    targetType: GuideTargetType
+    packageId: string | null
+    packageName: string | null
+    targetType: GuideTargetType | null
     targetName: string | null
-    title: string | null
-    category: string | null
-    subCategory: string | null
+    title: string
+    category: string
     content: string
-    reviewerId: number | null
-    submittedAt: string
-    approvedAt: string
-    approver: GuideUser | null
+    author: GuideUser
+    reviewer: GuideReviewer | null
     contributors: GuideContributor[]
+    isOfficial: boolean
+    createdAt: string
+    approvedAt: string
+    url: string
 }
 
 export type GuideFindQuery =
     | string
     | {
         text?: string
-        id?: number
-        referenceId?: number
+        id?: string
+        slug?: string
         guideType?: GuideType
         packageName?: string
         targetType?: GuideTargetType
         targetName?: string | null
         title?: string | null
         category?: string | null
-        subCategory?: string | null
+        isOfficial?: boolean
         approvedAfter?: string
         approvedBefore?: string
-        reviewerId?: number | null
-        approverId?: number | null
-        approverUsername?: string | null
-        contributorId?: number
+        reviewerUsername?: string
         contributorUsername?: string
         authorUsername?: string
         sortBy?: "relevance" | "approvedAt" | "title"
         sortDir?: "asc" | "desc"
-        limit?: number
         where?: (g: GuideMetadata) => boolean
     }
+
+type GuideQuery = Exclude<GuideFindQuery, string>
 
 const FavoriteGuidesKey = "forgevsc.favoriteGuides"
 
 const ForgeLangs = new Set(["forge", "forgescript", "fs"])
 const ShellLangs = new Set(["bash", "sh", "zsh", "shell", "console"])
 const ShellKeywords = new Set(["if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "function", "in"])
+const JsTabTitles = new Set(["client.commands.add", "module.exports"])
 
 const OperatorToken = /!|#|@\[([^\]]?)\]/g
 const FunctionToken = /\$((?:[!#]|@\[[^\]]?\])*)([a-zA-Z0-9]+)(\[)?|;|\]/g
@@ -101,14 +115,14 @@ const IconPaths: Record<string, { icon: string, label: () => string }> = {
 let ExtensionContext: vscode.ExtensionContext
 let WebviewPanel: vscode.WebviewPanel | undefined
 
-type GuideNodeKind = "favorites" | "package" | "category" | "subCategory" | "guide"
+type GuideNodeKind = "favorites" | "global" | "package" | "targetType" | "category" | "guide"
 type GuideNode = {
     kind: GuideNodeKind
     key: string
     label: string
     packageName?: string
+    targetType?: GuideTargetType
     category?: string
-    subCategory?: string
     guide?: GuideMetadata
     isFavorite?: boolean
 }
@@ -123,7 +137,6 @@ hljs.registerAliases(["jsonc"], { languageName: "json" })
 /**
  * Converts a value to title case.
  * @param value The value to format.
- * @returns 
  */
 export function toTitleCase(value: string) {
     return value.charAt(0).toUpperCase() + value.slice(1)
@@ -137,12 +150,27 @@ function normalize(value?: string | null) {
     return clean(value).toLowerCase()
 }
 
-function fallbackCategory(value?: string | null, fallback?: string) {
-    return clean(value) || (fallback && fallback !== "none" ? fallback + "s" : null) || "General"
+function dedicatedCategory(guide: GuideMetadata) {
+    return clean(guide.category) || "General"
+}
+
+function displayTargetName(guide: GuideMetadata) {
+    const name = clean(guide.targetName)
+    if (!name) return ""
+    return guide.targetType === "function" && !name.startsWith("$") ? "$" + name : name
 }
 
 function displayGuideTitle(guide: GuideMetadata) {
-    return clean(guide.title) || clean(guide.targetName) || `Guide #${guide.id}`
+    if (guide.targetType) return displayTargetName(guide) || clean(guide.title)
+    return clean(guide.title)
+}
+
+function displayUserName(user: GuideUser) {
+    return clean(user.name) || user.username
+}
+
+function sameUser(a: GuideUser, b: GuideUser) {
+    return a.id && b.id ? a.id === b.id : a.username === b.username
 }
 
 function compareText(a: string, b: string) {
@@ -155,6 +183,11 @@ function sortGuides(a: GuideMetadata, b: GuideMetadata) {
 
 function groupKey(...parts: (string | undefined)[]) {
     return parts.join("::")
+}
+
+function timestamp(value?: string | null) {
+    const time = value ? new Date(value).getTime() : NaN
+    return Number.isNaN(time) ? null : time
 }
 
 function formatDate(value?: string) {
@@ -199,30 +232,24 @@ function formatRelative(value?: string) {
     return rtf.format(Math.round(days / 365), "year")
 }
 
-function resolveAvatarURL(url: string) {
-    try {
-        return new URL(url, DocsUrl).toString()
-    } catch {
-        return ""
-    }
-}
+const stripDollar = (value?: string | null) => normalize(value).replace(/^\$/, "")
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+const span = (cls: string, text: string) => `<span class="${cls}">${esc(text)}</span>`
 
 function userTooltip(user: GuideUser) {
-    const extras = [user.role && toTitleCase(user.role), user.Label].filter(Boolean)
-    return esc(user.username + (extras.length ? ` (${extras.join(", ")})` : ""))
+    const extras = [
+        user.role !== "user" ? toTitleCase(user.role) : null, user.label
+    ].filter((x): x is string => !!x)
+    return esc(`${displayUserName(user)} (@${user.username})${extras.length ? ` [${extras.join(", ")}]` : ""}`)
 }
 
 function renderAvatar(user: GuideUser, size: "small" | "large" = "small") {
     const cls = `avatar avatar-${size}`
-    const src = user.avatarUrl ? resolveAvatarURL(user.avatarUrl) : ""
-
-    return src
-        ? `<img class="${cls}" src="${esc(src)}" alt="" loading="lazy" draggable="false">`
-        : `<span class="${cls} avatar-fallback">${esc(user.username.charAt(0).toUpperCase())}</span>`
+    return `<img class="${cls}" src="${esc(user.avatar)}" loading="lazy" draggable="false">`
 }
 
 function renderUser(user: GuideUser) {
-    return `<span class="user" title="${userTooltip(user)}">${renderAvatar(user)}<span class="user-name">${esc(user.username)}</span></span>`
+    return `<span class="user" title="${userTooltip(user)}">${renderAvatar(user)}<span class="user-name">${esc(displayUserName(user))}</span></span>`
 }
 
 function renderStack(users: GuideUser[]) {
@@ -234,6 +261,7 @@ function renderStack(users: GuideUser[]) {
 }
 
 function renderBadge(guide: GuideMetadata) {
+    if (!guide.targetType) return ""
     const type = IconPaths[guide.targetType]
     if (!type) return ""
 
@@ -242,9 +270,6 @@ function renderBadge(guide: GuideMetadata) {
         ${esc(type.label())}
     </span>`
 }
-
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
-const span = (cls: string, text: string) => `<span class="${cls}">${esc(text)}</span>`
 
 function highlightOperators(prefix: string) {
     let out = ""
@@ -329,8 +354,12 @@ function highlightCode(code: string, language: string) {
     const lang = language.trim().toLowerCase().split(/\s+/)[0]
     if (ForgeLangs.has(lang)) return highlightForge(code)
     if (ShellLangs.has(lang)) return highlightShell(code)
-    if (hljs.getLanguage(lang)) return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value
+    if (lang && hljs.getLanguage(lang)) return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value
     return ""
+}
+
+function isJsTab(title: string) {
+    return JsTabTitles.has(title.replace(/`/g, "").trim().toLowerCase())
 }
 
 function slug(text: string) {
@@ -391,6 +420,135 @@ function alertsPlugin(md: Markdown) {
     })
 }
 
+function tabsPlugin(md: Markdown) {
+    md.block.ruler.before("fence", "forge_tabs", (state, startLine, endLine, silent) => {
+        const getLine = (n: number) => state.src.slice(state.bMarks[n] + state.tShift[n], state.eMarks[n])
+
+        if (state.sCount[startLine] - state.blkIndent >= 4) return false
+        if (!/^:::\s*tabs\s*$/i.test(getLine(startLine))) return false
+        if (silent) return true
+
+        const tabs: { title: string, line: number }[] = []
+        let fence: string | null = null
+        let closeLine = -1
+        let next = startLine + 1
+
+        for (; next < endLine; next++) {
+            if (!state.isEmpty(next) && state.sCount[next] < state.blkIndent) break
+
+            const line = getLine(next)
+            const fenceMatch = line.match(/^(`{3,}|~{3,})/)
+
+            if (fenceMatch) {
+                const marker = fenceMatch[1]
+                if (!fence) fence = marker
+                else if (
+                    marker[0] === fence[0] &&
+                    marker.length >= fence.length &&
+                    !line.slice(marker.length).trim()
+                ) fence = null
+                continue
+            }
+            if (fence) continue
+
+            if (/^:::\s*$/.test(line)) {
+                closeLine = next
+                break
+            }
+
+            const tab = line.match(/^===\s+(.+?)\s*$/)
+            if (tab) tabs.push({ title: tab[1], line: next })
+        }
+
+        if (!tabs.length) return false
+
+        const hasClose = closeLine !== -1
+        const blockEnd = hasClose ? closeLine : next
+
+        const env = state.env as TabsEnv
+        const id = (env.tabGroups = (env.tabGroups ?? 0) + 1)
+        env.tabMax = Math.max(env.tabMax ?? 0, tabs.length)
+
+        const oldParent = state.parentType
+        const oldLineMax = state.lineMax
+        state.parentType = "container" as never
+
+        const open = state.push("tabs_open", "div", 1)
+        open.block = true
+        open.map = [startLine, blockEnd]
+        open.meta = { id, titles: tabs.map((x) => x.title) }
+
+        tabs.forEach((tab, i) => {
+            const contentEnd = i + 1 < tabs.length ? tabs[i + 1].line : blockEnd
+
+            const tabOpen = state.push("tab_open", "div", 1)
+            tabOpen.block = true
+            tabOpen.map = [tab.line, contentEnd]
+
+            const from = state.tokens.length
+
+            state.lineMax = contentEnd
+            state.md.block.tokenize(state, tab.line + 1, contentEnd)
+
+            if (isJsTab(tab.title)) {
+                for (let t = from; t < state.tokens.length; t++) {
+                    const token = state.tokens[t]
+                    if (token.type !== "fence") continue
+
+                    const lang = token.info.trim().split(/\s+/)[0]?.toLowerCase()
+                    if (lang && ForgeLangs.has(lang)) token.info = token.info.trim().replace(/^\S+/, "js")
+                }
+            }
+
+            state.push("tab_close", "div", -1).block = true
+        })
+
+        state.push("tabs_close", "div", -1).block = true
+
+        state.parentType = oldParent
+        state.lineMax = oldLineMax
+        state.line = hasClose ? closeLine + 1 : blockEnd
+        return true
+    }, {
+        alt: ["paragraph", "reference", "blockquote", "list"]
+    })
+
+    md.renderer.rules.tabs_open = (tokens, i) => {
+        const { id, titles } = tokens[i].meta as { id: number, titles: string[] }
+
+        const inputs = titles.map((_, n) =>
+            `<input type="radio" class="tab-radio" name="tabs-${id}" id="tabs-${id}-${n}"${n === 0 ? " checked" : ""}>`
+        ).join("")
+        const labels = titles.map((title, n) =>
+            `<label for="tabs-${id}-${n}">${esc(title)}</label>`
+        ).join("")
+
+        return `<div class="tabs">${inputs}<div class="tab-list">${labels}</div><div class="tab-panels">\n`
+    }
+    md.renderer.rules.tabs_close = () => `</div></div>\n`
+    md.renderer.rules.tab_open = () => `<div class="tab-panel">\n`
+    md.renderer.rules.tab_close = () => `</div>\n`
+}
+
+function tabsCss(count: number) {
+    if (!count) return ""
+
+    const range = Array.from({ length: count }, (_, i) => i + 1)
+    const select = (fn: (n: number) => string) => range.map(fn).join(",\n")
+
+    return `${select((n) => `.tabs > .tab-radio:nth-of-type(${n}):checked ~ .tab-panels > .tab-panel:nth-child(${n})`)} {
+        display: block;
+    }
+    ${select((n) => `.tabs > .tab-radio:nth-of-type(${n}):checked ~ .tab-list > label:nth-child(${n})`)} {
+        opacity: 1;
+        border-bottom-color: var(--vscode-textLink-foreground);
+    }
+    ${select((n) => `.tabs > .tab-radio:nth-of-type(${n}):focus-visible ~ .tab-list > label:nth-child(${n})`)} {
+        outline: 1px solid var(--vscode-focusBorder);
+        outline-offset: -2px;
+    }`
+}
+
 function codiconPlugin(md: Markdown) {
     md.inline.ruler.before("escape", "codicon", (state, silent) => {
         if (state.src.charCodeAt(state.pos) !== 0x24 || state.src.charCodeAt(state.pos + 1) !== 0x28) return false
@@ -413,33 +571,38 @@ const md = new MarkdownIt({
     html: true,
     linkify: true,
     highlight: (code, lang) => highlightCode(code, lang)
-}).use(alertsPlugin).use(codiconPlugin)
+}).use(alertsPlugin).use(tabsPlugin).use(codiconPlugin)
 
 function renderHeader(guide: GuideMetadata) {
     const words = guide.content.split(/\s+/).filter(Boolean).length
     const minutes = Math.max(1, Math.ceil(words / 200))
-    const author = guide.contributors.find((x) => x.isOriginalAuthor) ?? guide.contributors[0]
-    const others = guide.contributors.filter((x) => x !== author)
+    const author = guide.author
+    const others = guide.contributors.filter((x) => !sameUser(x, author))
     const favorite = isFavoriteGuide(guide.id)
+    const pkgName = clean(guide.packageName)
 
     return `<header>
         <div class="badges">
             <span class="badge${favorite ? " badge-favorite" : ""}">
-                <span class="codicon codicon-${favorite ? "star-full" : "package"}"></span>
-                ${esc(guide.packageName)}
+                <span class="codicon codicon-${favorite ? "star-full" : pkgName ? "package" : "globe"}"></span>
+                ${esc(pkgName || vscode.l10n.t("Global"))}
             </span>
             ${renderBadge(guide)}
+            ${guide.isOfficial ? `<span class="badge badge-official">
+                <span class="codicon codicon-verified"></span>
+                ${vscode.l10n.t("Official")}
+            </span>` : ""}
         </div>
         <h1>${esc(displayGuideTitle(guide))}</h1>
 
         <div class="byline">
-            ${author ? `<div class="author">
+            <div class="author">
                 ${renderAvatar(author, "large")}
                 <div>
-                    <div class="name" title="${userTooltip(author)}">${esc(author.username)}</div>
+                    <div class="name" title="${userTooltip(author)}">${esc(displayUserName(author))}</div>
                     <div class="sub">${vscode.l10n.t("Author")} · ${vscode.l10n.t("{0} min read", minutes)}</div>
                 </div>
-            </div>` : ""}
+            </div>
 
             ${others.length ? `<div class="contributors">
                 ${renderStack(others)}
@@ -448,7 +611,7 @@ function renderHeader(guide: GuideMetadata) {
                 </div>
             </div>` : ""}
 
-            <a class="docs-link" href="${esc(buildGuideURL(guide))}">
+            <a class="docs-link" href="${esc(guide.url)}">
                 <span class="codicon codicon-link-external"></span> ${vscode.l10n.t("Open in Docs")}
             </a>
         </div>
@@ -457,8 +620,8 @@ function renderHeader(guide: GuideMetadata) {
             <span class="codicon codicon-verified-filled approval-icon"></span>
             <div class="approval-body">
                 <div class="approval-title">
-                    <span>${guide.approver ? vscode.l10n.t("Approved by") : vscode.l10n.t("Approved")}</span>
-                    ${guide.approver ? renderUser(guide.approver) : ""}
+                    <span>${guide.reviewer ? vscode.l10n.t("Approved by") : vscode.l10n.t("Approved")}</span>
+                    ${guide.reviewer ? renderUser(guide.reviewer) : ""}
                 </div>
                 <div class="sub" title="${esc(formatDate(guide.approvedAt) ?? "")}">
                     ${esc(formatRelative(guide.approvedAt) ?? "")} · ${esc(formatDay(guide.approvedAt) ?? "")}
@@ -471,7 +634,8 @@ function renderHeader(guide: GuideMetadata) {
 function getHtml(guide: GuideMetadata, webview: vscode.Webview, media: vscode.Uri) {
     const nonce = Math.random().toString(36).slice(2)
     const colors = getExtensionConfig().colors
-    const body = md.render(guide.content || vscode.l10n.t("*No guide content available.*"))
+    const env: TabsEnv = {}
+    const body = md.render(guide.content || vscode.l10n.t("*No guide content available.*"), env)
 
     const css = (file: string) => webview.asWebviewUri(vscode.Uri.joinPath(media, file))
 
@@ -481,44 +645,47 @@ function getHtml(guide: GuideMetadata, webview: vscode.Webview, media: vscode.Ur
                 <meta charset="UTF-8">
                 <meta
                     http-equiv="Content-Security-Policy"
-	                content="default-src 'none'; img-src https: data:; font-src ${webview.cspSource}; style-src ${webview.cspSource} 'nonce-${nonce}';"
+                    content="default-src 'none'; img-src https: data:; font-src ${webview.cspSource}; style-src ${webview.cspSource} 'nonce-${nonce}';"
                 />
                 <link rel="stylesheet" href="${css("codicon.css")}">
                 <link rel="stylesheet" href="${css("preview.css")}">
                 <style nonce="${nonce}">
-	                :root {
-		                --fn-name: ${resolveColor(colors.function?.name, "#AC75FF")};
-		                --fn-dollar: ${resolveColor(colors.function?.dollar, "#FE7CEB")};
-		                --fn-semi: ${resolveColor(colors.function?.semicolon, "#C586C0")};
-		                --fn-op-neg: ${resolveColor(colors.operators?.negation, "#4FA3FF")};
+                    :root {
+                        --fn-name: ${resolveColor(colors.function?.name, "#AC75FF")};
+                        --fn-dollar: ${resolveColor(colors.function?.dollar, "#FE7CEB")};
+                        --fn-semi: ${resolveColor(colors.function?.semicolon, "#C586C0")};
+                        --fn-op-neg: ${resolveColor(colors.operators?.negation, "#4FA3FF")};
                         --fn-op-silent: ${resolveColor(colors.operators?.silent, "#FF9F43")};
                         --fn-op-count: ${resolveColor(colors.operators?.count, "#33D17A")};
                         --fn-op-count-delim: ${resolveColor(colors.operators?.countDelimiter, "#76E3A0")};
-	                }
+                    }
+                    ${tabsCss(env.tabMax ?? 0)}
                 </style>
             </head>
         <body>
-	        ${renderHeader(guide)}
-	        <main>${body}</main>
+            ${renderHeader(guide)}
+            <main>${body}</main>
         </body>
     </html>`
 }
 
 function getFavoriteGuideIds() {
-    return new Set<number>(ExtensionContext.globalState.get<number[]>(FavoriteGuidesKey, []))
+    // temp clear old numeric IDs
+    const stored = ExtensionContext.globalState.get<unknown[]>(FavoriteGuidesKey, [])
+    return new Set(stored.filter((x): x is string => typeof x === "string"))
 }
 
-async function setFavoriteGuideIds(ids: Iterable<number>) {
-    const values = [...new Set(ids)].sort((a, b) => a - b)
+async function setFavoriteGuideIds(ids: Iterable<string>) {
+    const values = [...new Set(ids)].sort(compareText)
     await ExtensionContext.globalState.update(FavoriteGuidesKey, values)
 }
 
 /**
- * Checks whether a guide is favorited,
+ * Checks whether a guide is favorited.
  * @param id The guide id.
  * @returns 
  */
-export function isFavoriteGuide(id: number) {
+export function isFavoriteGuide(id: string) {
     return getFavoriteGuideIds().has(id)
 }
 
@@ -526,7 +693,7 @@ export function isFavoriteGuide(id: number) {
  * Adds a guide to favorites.
  * @param id The guide id.
  */
-export async function addFavoriteGuide(id: number) {
+export async function addFavoriteGuide(id: string) {
     const ids = getFavoriteGuideIds()
     ids.add(id)
     await setFavoriteGuideIds(ids)
@@ -536,86 +703,53 @@ export async function addFavoriteGuide(id: number) {
  * Removes a guide from favorites.
  * @param id The guide id.
  */
-export async function removeFavoriteGuide(id: number) {
+export async function removeFavoriteGuide(id: string) {
     const ids = getFavoriteGuideIds()
     ids.delete(id)
     await setFavoriteGuideIds(ids)
 }
 
-function slugify(value: string | null) {
-    if (!value) return
-    return value.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^\w-]/g, "").replace(/-+/g, "-")
-}
-
-/**
- * Builds the URL for a guide.
- * @param guide The guide metadata.
- * @returns 
- */
-export function buildGuideURL(guide: GuideMetadata) {
-    const paths = (guide.title ? "guide" : guide.targetType) + "/" + (slugify(guide.title) || guide.targetName!)
-    return DocsUrl + paths + (guide.targetType === "none" ? `-${guide.id}` : "") + `?p=${guide.packageName}`
-}
-
-function matchesGuide(guide: GuideMetadata, query: Exclude<GuideFindQuery, string>) {
+function matchesGuide(guide: GuideMetadata, query: GuideQuery) {
     if (query.id != null && guide.id !== query.id) return false
-    if (query.referenceId != null && guide.referenceId !== query.referenceId) return false
+    if (query.slug != null && normalize(guide.slug) !== normalize(query.slug)) return false
     if (query.guideType && guide.guideType !== query.guideType) return false
     if (query.packageName && !normalize(guide.packageName).includes(normalize(query.packageName))) return false
     if (query.targetType && guide.targetType !== query.targetType) return false
-    if (query.targetName != null && normalize(guide.targetName) !== normalize(query.targetName)) return false
+    if (query.targetName != null && stripDollar(guide.targetName) !== stripDollar(query.targetName)) return false
     if (query.title != null && normalize(guide.title) !== normalize(query.title)) return false
     if (query.category != null && !normalize(guide.category).includes(normalize(query.category))) return false
-    if (query.subCategory != null && !normalize(guide.subCategory).includes(normalize(query.subCategory))) return false
+    if (query.isOfficial != null && guide.isOfficial !== query.isOfficial) return false
 
-    if (query.approvedAfter) {
-        const approvedAfter = new Date(query.approvedAfter).getTime()
-        const approvedAt = new Date(guide.approvedAt).getTime()
-        if (!Number.isNaN(approvedAfter) && !Number.isNaN(approvedAt) && approvedAt < approvedAfter) return false
-    }
+    const approvedAt = timestamp(guide.approvedAt)
+    const approvedAfter = timestamp(query.approvedAfter)
+    const approvedBefore = timestamp(query.approvedBefore)
+    if (approvedAfter !== null && approvedAt !== null && approvedAt < approvedAfter) return false
+    if (approvedBefore !== null && approvedAt !== null && approvedAt > approvedBefore) return false
 
-    if (query.approvedBefore) {
-        const approvedBefore = new Date(query.approvedBefore).getTime()
-        const approvedAt = new Date(guide.approvedAt).getTime()
-        if (!Number.isNaN(approvedBefore) && !Number.isNaN(approvedAt) && approvedAt > approvedBefore) return false
-    }
-
-    if (query.reviewerId != null && guide.reviewerId !== query.reviewerId) return false
-    if (query.approverId != null && guide.approver?.id !== query.approverId) return false
-
-    if (query.approverUsername && !normalize(guide.approver?.username).includes(normalize(query.approverUsername)))
+    if (query.reviewerUsername && !normalize(guide.reviewer?.username).includes(normalize(query.reviewerUsername)))
         return false
 
-    if (query.contributorId != null) {
-        const hasContributor = (guide.contributors ?? []).some((x) => x.id === query.contributorId)
-        if (!hasContributor) return false
-    }
+    if (query.authorUsername && !normalize(guide.author.username).includes(normalize(query.authorUsername)))
+        return false
 
     if (query.contributorUsername) {
         const wanted = normalize(query.contributorUsername)
-        const hasContributor = (guide.contributors ?? []).some((x) => normalize(x.username).includes(wanted))
+        const hasContributor = guide.contributors.some((x) => normalize(x.username).includes(wanted))
         if (!hasContributor) return false
-    }
-
-    if (query.authorUsername) {
-        const wanted = normalize(query.authorUsername)
-        const hasAuthor = (guide.contributors ?? []).some(
-            (c) => c.isOriginalAuthor && normalize(c.username).includes(wanted)
-        )
-        if (!hasAuthor) return false
     }
 
     if (query.text) {
         const haystack = [
-            guide.packageName,
-            guide.targetType,
+            guide.packageName ?? "",
+            guide.targetType ?? "",
             guide.targetName ?? "",
-            guide.title ?? "",
+            guide.title,
             guide.category ?? "",
-            guide.subCategory ?? "",
             guide.content ?? "",
-            guide.approver?.username ?? "",
-            ...(guide.contributors ?? []).map((x) => x.username)
+            guide.author.username,
+            guide.author.name,
+            guide.reviewer?.username ?? "",
+            ...guide.contributors.map((x) => x.username)
         ].join("\n").toLowerCase()
 
         if (!haystack.includes(query.text.toLowerCase())) return false
@@ -625,7 +759,7 @@ function matchesGuide(guide: GuideMetadata, query: Exclude<GuideFindQuery, strin
     return true
 }
 
-function sortFoundGuides(guides: GuideMetadata[], query?: Exclude<GuideFindQuery, string>) {
+function sortFoundGuides(guides: GuideMetadata[], query?: GuideQuery) {
     const sorted = [...guides]
 
     const dir = query?.sortDir === "asc" ? 1 : -1
@@ -633,8 +767,8 @@ function sortFoundGuides(guides: GuideMetadata[], query?: Exclude<GuideFindQuery
 
     sorted.sort((a, b) => {
         if (sortBy === "approvedAt") {
-            const aTime = new Date(a.approvedAt).getTime() || 0
-            const bTime = new Date(b.approvedAt).getTime() || 0
+            const aTime = timestamp(a.approvedAt) ?? 0
+            const bTime = timestamp(b.approvedAt) ?? 0
             return (aTime - bTime) * dir
         }
 
@@ -660,7 +794,9 @@ export async function findGuide(query: GuideFindQuery) {
         const wanted = normalize(query)
 
         return all.find((guide) =>
-            normalize(guide.targetName) === wanted ||
+            normalize(guide.id) === wanted ||
+            normalize(guide.slug) === wanted ||
+            stripDollar(guide.targetName) === stripDollar(query) ||
             normalize(guide.title) === wanted ||
             normalize(displayGuideTitle(guide)) === wanted
         ) ?? null
@@ -706,20 +842,25 @@ function parseGuideQuery(input: string) {
     }
 }
 
-function collectValues(guides: GuideMetadata[]) {
+function collectValues(guides: GuideMetadata[]): Record<string, string[]> {
+    const unique = (items: (string | null | undefined)[]) =>
+        [...new Set(items.filter((x): x is string => !!x))]
+
     return {
-        category: [...new Set(guides.map((g) => g.category).filter(Boolean))],
-        subcategory: [...new Set(guides.map((g) => g.subCategory).filter(Boolean))],
-        author: [
-            ...new Set(guides.flatMap((g) => g.contributors.filter((c) => c.isOriginalAuthor).map((c) => c.username)))
-        ],
-        contributor: [
-            ...new Set(guides.flatMap((g) => g.contributors.filter((c) => !c.isOriginalAuthor).map((c) => c.username)))
-        ],
-        approver: [...new Set(guides.map((g) => g.approver?.username).filter(Boolean))],
-        package: [...new Set(guides.map((g) => g.packageName))],
-        type: GuideTargetTypes
+        category: unique(guides.map((g) => g.category)),
+        author: unique(guides.map((g) => g.author.username)),
+        contributor: unique(guides.flatMap((g) => g.contributors.filter((c) => !sameUser(c, g.author)).map((c) => c.username))),
+        reviewer: unique(guides.map((g) => g.reviewer?.username)),
+        package: unique(guides.map((g) => g.packageName)),
+        type: [...GuideTargetTypes]
     }
+}
+
+type SearchItem = vscode.QuickPickItem & {
+    action?: "key" | "set-filter"
+    key?: string
+    value?: string
+    guide?: GuideMetadata
 }
 
 async function searchGuides() {
@@ -729,40 +870,36 @@ async function searchGuides() {
         return
     }
 
-    const qp = vscode.window.createQuickPick<any>()
+    const qp = vscode.window.createQuickPick<SearchItem>()
     qp.placeholder = vscode.l10n.t("Search guides... (e.g. author:Nicky package:ForgeScript)")
 
     const values = collectValues(guides)
-    type Keys = keyof typeof values
 
     const update = (input: string) => {
         const { text, filters, activeKey, activeValue } = parseGuideQuery(input)
-        const keys = Object.keys(values) as Keys[]
+        const keys = Object.keys(values)
 
-        const query: any = {}
+        const query: GuideQuery = {}
         if (text) query.text = text
         if (filters.category) query.category = filters.category
-        if (filters.subcategory) query.subCategory = filters.subcategory
         if (filters.package) query.packageName = filters.package
-        if (filters.type) query.targetType = filters.type
+        if (filters.type) query.targetType = filters.type as GuideTargetType
         if (filters.author) query.authorUsername = filters.author
         if (filters.contributor) query.contributorUsername = filters.contributor
-        if (filters.approver) query.approverUsername = filters.approver
+        if (filters.reviewer) query.reviewerUsername = filters.reviewer
 
         const filteredGuides = guides.filter((g) => matchesGuide(g, query)).sort(sortGuides)
-        const guideItems = filteredGuides.map((guide) => ({
+        const guideItems: SearchItem[] = filteredGuides.map((guide) => ({
             label: displayGuideTitle(guide),
-            description: guide.packageName,
-            detail: guide.targetType !== "none"
-                ? toTitleCase(guide.targetType)
-                : [guide.category, guide.subCategory].filter(Boolean).join(" • "),
+            description: guide.packageName ?? vscode.l10n.t("Global"),
+            detail: guide.targetType ? toTitleCase(guide.targetType) : clean(guide.category),
             iconPath: new vscode.ThemeIcon("book"),
             alwaysShow: true,
             guide
         }))
 
         const usedKeys = Object.keys(filters)
-        const keyItems = keys
+        const keyItems: SearchItem[] = keys
             .filter((key) => !usedKeys.includes(key))
             .map((key) => ({
                 label: key + ":",
@@ -772,16 +909,14 @@ async function searchGuides() {
                 iconPath: new vscode.ThemeIcon("filter")
             }))
 
-        let suggestionItems: any[] = []
+        let suggestionItems: SearchItem[] = []
 
-        if (!!activeKey && activeKey && values[activeKey as Keys]) {
-            const suggestions = values[activeKey as Keys]
-
-            suggestionItems = suggestions
-                .filter((v) => (!activeValue || v!.toLowerCase().includes(activeValue.toLowerCase())))
+        if (activeKey && values[activeKey]) {
+            suggestionItems = values[activeKey]
+                .filter((v) => !activeValue || v.toLowerCase().includes(activeValue.toLowerCase()))
                 .map((value) => ({
-                    label: value!,
-                    description: `${activeKey}`,
+                    label: value,
+                    description: activeKey,
                     action: "set-filter",
                     key: activeKey,
                     alwaysShow: true,
@@ -819,9 +954,12 @@ async function searchGuides() {
             return
         }
 
+        if (!item.guide) return
+
         await vscode.commands.executeCommand("forgevsc.openGuide", item.guide)
         qp.hide()
     })
+    qp.onDidHide(() => qp.dispose())
 
     qp.show()
 }
@@ -843,7 +981,7 @@ class ForgeGuidesProvider implements vscode.TreeDataProvider<GuideNode> {
             item.id = `guide:${element.key}`
             item.contextValue = isFavoriteGuide(guide.id) ? "guide.favorite" : "guide"
             item.iconPath = new vscode.ThemeIcon("book")
-            if (element.isFavorite) item.description = guide.packageName
+            if (element.isFavorite) item.description = guide.packageName ?? undefined
             item.command = {
                 command: "forgevsc.openGuide",
                 title: "",
@@ -862,16 +1000,12 @@ class ForgeGuidesProvider implements vscode.TreeDataProvider<GuideNode> {
             return item
         }
 
-        const item = new vscode.TreeItem(
-            element.label,
-            vscode.TreeItemCollapsibleState.Collapsed
-        )
+        const item = new vscode.TreeItem(element.label, vscode.TreeItemCollapsibleState.Collapsed)
 
-        let iconPath
+        let iconPath = "folder"
         if (element.kind === "package") iconPath = "package"
-        else if (element.kind === "category" && element.category)
-            iconPath = IconPaths[element.category.slice(0, -1)]?.icon || "folder"
-        else iconPath = "folder"
+        else if (element.kind === "global") iconPath = "globe"
+        else if (element.kind === "targetType" && element.targetType) iconPath = IconPaths[element.targetType].icon
 
         item.id = `${element.kind}:${element.key}`
         item.contextValue = element.kind
@@ -885,6 +1019,8 @@ class ForgeGuidesProvider implements vscode.TreeDataProvider<GuideNode> {
         const guides = await getGuides()
 
         if (!element) {
+            if (!guides.length) return []
+
             const packages = [...new Set(guides.map((x) => clean(x.packageName)).filter(Boolean))]
                 .sort(compareText)
                 .map<GuideNode>((pkg) => ({
@@ -894,15 +1030,20 @@ class ForgeGuidesProvider implements vscode.TreeDataProvider<GuideNode> {
                     packageName: pkg
                 }))
 
-            if (!guides.length) return []
-
             const favoritesNode: GuideNode = {
                 kind: "favorites",
                 key: "favorites",
                 label: vscode.l10n.t("Favorites")
             }
 
-            return [favoritesNode, ...packages]
+            const globalNode: GuideNode[] = guides.some((x) => !clean(x.packageName)) ? [{
+                kind: "global",
+                key: "global",
+                label: vscode.l10n.t("Global"),
+                packageName: ""
+            }] : []
+
+            return [favoritesNode, ...globalNode, ...packages]
         }
 
         if (element.kind === "favorites") {
@@ -920,65 +1061,78 @@ class ForgeGuidesProvider implements vscode.TreeDataProvider<GuideNode> {
                 }))
         }
 
-        if (element.kind === "package") {
-            const packageGuides = guides.filter((x) => clean(x.packageName) === element.packageName)
-            const categories = [...new Set(packageGuides.map((x) => fallbackCategory(x.category, x.targetType)))]
+        const inPackage = (g: GuideMetadata) => clean(g.packageName) === element.packageName
+
+        if (element.kind === "package" || element.kind === "global") {
+            const packageGuides = guides.filter(inPackage)
+
+            const typeNodes = GuideTargetTypes
+                .filter((type) => packageGuides.some((g) => g.targetType === type))
+                .map<GuideNode>((type) => ({
+                    kind: "targetType",
+                    key: groupKey(element.packageName, type),
+                    label: type + "s",
+                    packageName: element.packageName,
+                    targetType: type
+                }))
+
+            const dedicatedNodes = [...new Set(packageGuides.filter((g) => !g.targetType).map(dedicatedCategory))]
                 .sort(compareText)
                 .map<GuideNode>((category) => ({
                     kind: "category",
-                    key: groupKey(element.packageName, category),
+                    key: groupKey(element.packageName, "", category),
                     label: category,
                     packageName: element.packageName,
                     category
                 }))
 
-            return categories
+            return [...typeNodes, ...dedicatedNodes]
         }
 
-        if (element.kind === "category") {
-            const categoryGuides = guides
-                .filter((x) => clean(x.packageName) === element.packageName)
-                .filter((x) => fallbackCategory(x.category, x.targetType) === element.category)
+        if (element.kind === "targetType") {
+            const typed = guides.filter(inPackage).filter((g) => g.targetType === element.targetType)
 
-            const subCategories = [...new Set(categoryGuides.map((x) => clean(x.subCategory)).filter(Boolean))]
+            const categories = [...new Set(typed.map((g) => clean(g.category)).filter(Boolean))]
                 .sort(compareText)
-                .map<GuideNode>((subCategory) => ({
-                    kind: "subCategory",
-                    key: groupKey(element.packageName, element.category, subCategory),
-                    label: subCategory,
+                .map<GuideNode>((category) => ({
+                    kind: "category",
+                    key: groupKey(element.packageName, element.targetType, category),
+                    label: category,
                     packageName: element.packageName,
-                    category: element.category,
-                    subCategory
+                    targetType: element.targetType,
+                    category
                 }))
 
-            const directGuides = categoryGuides
-                .filter((x) => !clean(x.subCategory))
+            const direct = typed
+                .filter((g) => !clean(g.category))
                 .sort(sortGuides)
                 .map<GuideNode>((guide) => ({
                     kind: "guide",
-                    key: String(guide.id),
+                    key: guide.id,
                     label: displayGuideTitle(guide),
                     packageName: element.packageName,
-                    category: element.category,
+                    targetType: element.targetType,
                     guide
                 }))
 
-            return [...subCategories, ...directGuides]
+            return [...categories, ...direct]
         }
 
-        if (element.kind === "subCategory") {
+        if (element.kind === "category") {
             return guides
-                .filter((x) => clean(x.packageName) === element.packageName)
-                .filter((x) => fallbackCategory(x.category, x.targetType) === element.category)
-                .filter((x) => clean(x.subCategory) === element.subCategory)
+                .filter(inPackage)
+                .filter((g) => element.targetType
+                    ? g.targetType === element.targetType && clean(g.category) === element.category
+                    : !g.targetType && dedicatedCategory(g) === element.category
+                )
                 .sort(sortGuides)
                 .map<GuideNode>((guide) => ({
                     kind: "guide",
-                    key: String(guide.id),
+                    key: guide.id,
                     label: displayGuideTitle(guide),
                     packageName: element.packageName,
+                    targetType: element.targetType,
                     category: element.category,
-                    subCategory: element.subCategory,
                     guide
                 }))
         }
@@ -1011,22 +1165,14 @@ function showGuidePreview(guide: GuideMetadata, extensionUri: vscode.Uri) {
  */
 export function registerGuidePreview(ctx: vscode.ExtensionContext) {
     ctx.subscriptions.push(
+        { dispose: () => WebviewPanel?.dispose() },
+
         // Preview Guide
-        vscode.commands.registerCommand("forgevsc.previewGuide", async (input: GuideMetadata | number | string) => {
+        vscode.commands.registerCommand("forgevsc.previewGuide", async (input: GuideMetadata | string) => {
             let guide: GuideMetadata | null = null
 
-            if (typeof input === "object" && input) {
-                guide = input
-            } else if (typeof input === "number") {
-                guide = await findGuide({ id: input })
-            } else if (typeof input === "string") {
-                const trimmed = input.trim()
-                const id = Number(trimmed)
-
-                guide = !Number.isNaN(id)
-                    ? await findGuide({ id })
-                    : await findGuide(trimmed)
-            }
+            if (typeof input === "object" && input) guide = input
+            else if (typeof input === "string") guide = await findGuide(input.trim())
 
             if (!guide) {
                 vscode.window.showErrorMessage(vscode.l10n.t("No guide found for this function."))
@@ -1077,7 +1223,7 @@ export function registerGuidesView(ctx: vscode.ExtensionContext) {
         // Open Guide Externally
         vscode.commands.registerCommand("forgevsc.openGuideExternal", async (node: GuideNode) => {
             if (!node?.guide) return
-            await vscode.env.openExternal(vscode.Uri.parse(buildGuideURL(node.guide)))
+            await vscode.env.openExternal(vscode.Uri.parse(node.guide.url))
         }),
 
         // Search Guides
@@ -1091,10 +1237,11 @@ export function registerGuidesView(ctx: vscode.ExtensionContext) {
         }),
 
         // Reload Guide Metadata
-        vscode.commands.registerCommand("forgevsc.reloadGuideMetadata", async () => {
+        vscode.commands.registerCommand("forgevsc.reloadGuideMetadata", async (silent?: boolean) => {
             const guides = await getGuides(true)
             provider.refresh()
-            if (guides.length) vscode.window.showInformationMessage(vscode.l10n.t("Successfully fetched guide metadata!"))
+            if (guides.length && !silent)
+                vscode.window.showInformationMessage(vscode.l10n.t("Successfully fetched guide metadata!"))
         })
     )
 }

@@ -153,7 +153,10 @@ export function registerFunctionHover(ctx: vscode.ExtensionContext) {
                             if (sourceUrl) links.push(`[$(github) ${vscode.l10n.t("Source")}](${sourceUrl})`)
                             const guide = await findGuide({ targetType: "function", targetName: name })
                             const pkgName = guide?.packageName || getPackageName(source)
-                            if (pkgName) links.push(`[$(extensions) ${vscode.l10n.t("Documentation")}](${DocsUrl}function/${name}?p=${pkgName})`)
+                            if (pkgName) {
+                                const pkg = guide?.packageId || pkgName.toLowerCase()
+                                links.push(`[$(extensions) ${vscode.l10n.t("Documentation")}](${DocsUrl}/packages/${pkg}/functions/${name.replace("$", "")})`)
+                            }
                             if (guide) {
                                 const cmd = vscode.Uri.parse(
                                     `command:forgevsc.previewGuide?${encodeURIComponent(JSON.stringify([guide.id]))}`

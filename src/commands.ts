@@ -4,6 +4,7 @@
 */
 
 import {
+    resetMetadata,
     connectRPC,
     Defaults,
     disconnectRPC,
@@ -12,6 +13,7 @@ import {
     getEvents,
     getFunctions,
     Logger,
+    type MetadataKind,
     updateEditorRPC
 } from "."
 import * as vscode from "vscode"
@@ -165,6 +167,51 @@ export function registerCommands(ctx: vscode.ExtensionContext) {
         vscode.commands.registerCommand("forgevsc.reloadEventMetadata", async () => {
             await getEvents(true)
             vscode.window.showInformationMessage(vscode.l10n.t("Successfully fetched event metadata!"))
+        }),
+
+        // Reset Metadata Cache
+        vscode.commands.registerCommand("forgevsc.resetMetadataCache", async () => {
+            const items: (vscode.QuickPickItem & { kinds: MetadataKind[] })[] = [
+                {
+                    label: vscode.l10n.t("$(debug-restart) All Metadata"),
+                    detail: vscode.l10n.t("Functions, events and guides"),
+                    kinds: ["functions", "events", "guides"]
+                },
+                {
+                    label: vscode.l10n.t("$(symbol-function) Function Metadata"),
+                    kinds: ["functions"]
+                },
+                {
+                    label: vscode.l10n.t("$(symbol-event) Event Metadata"),
+                    kinds: ["events"]
+                },
+                {
+                    label: vscode.l10n.t("$(book) Guide Metadata"),
+                    kinds: ["guides"]
+                }
+            ]
+
+            const choice = await vscode.window.showQuickPick(items, {
+                placeHolder: vscode.l10n.t("Which metadata cache would you like to reset?")
+            })
+            if (!choice) return
+
+            await vscode.window.withProgress({
+                location: vscode.ProgressLocation.Notification,
+                title: vscode.l10n.t("Resetting metadata cache...")
+            }, async () => {
+                await resetMetadata(choice.kinds)
+
+                const tasks: Promise<unknown>[] = []
+                if (choice.kinds.includes("functions")) tasks.push(getFunctions(true))
+                if (choice.kinds.includes("events")) tasks.push(getEvents(true))
+                if (choice.kinds.includes("guides")) tasks.push(
+                    Promise.resolve(vscode.commands.executeCommand("forgevsc.reloadGuideMetadata", true))
+                )
+                await Promise.all(tasks)
+            })
+
+            vscode.window.showInformationMessage(vscode.l10n.t("Successfully reset metadata cache!"))
         }),
 
         // Create Guide

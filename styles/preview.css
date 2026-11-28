@@ -115,6 +115,7 @@ header h1 {
   border-radius: 50%;
   object-fit: cover;
   flex-shrink: 0;
+  background: var(--vscode-badge-background);
 }
 .avatar-small {
   width: 20px;
@@ -123,18 +124,6 @@ header h1 {
 .avatar-large {
   width: 32px;
   height: 32px;
-}
-.avatar-fallback {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--vscode-badge-background);
-  color: var(--vscode-badge-foreground);
-  font-size: 0.75em;
-  font-weight: 600;
-}
-.avatar-large.avatar-fallback {
-  font-size: 1em;
 }
 
 .name {
@@ -195,6 +184,7 @@ header h1 {
 .stack-item:first-child {
   margin-left: 0;
 }
+/* Unused */
 .stack-more {
   width: 20px;
   height: 20px;
@@ -268,11 +258,15 @@ header h1 {
   color: var(--gold);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold) 55%, transparent);
 }
-.badge-type {
+.badge-type,
+.badge-official {
   --tone: var(--vscode-textLink-foreground);
   background: color-mix(in srgb, var(--tone) 16%, transparent);
   color: var(--tone);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 40%, transparent);
+}
+.badge-official {
+  --tone: var(--vscode-charts-blue, #3794ff);
 }
 .badge-function {
   --tone: var(--vscode-symbolIcon-functionForeground, #b180d7);
@@ -315,6 +309,53 @@ header h1 {
 }
 .alert-caution {
   --c: #f85149;
+}
+
+/* Tabs */
+.tabs {
+  position: relative;
+  margin: 1em 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.tab-radio {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.tab-list {
+  display: flex;
+  flex-wrap: wrap;
+  background: var(
+    --vscode-editorGroupHeader-tabsBackground,
+    var(--vscode-textCodeBlock-background)
+  );
+  border-bottom: 1px solid var(--border);
+}
+.tab-list label {
+  padding: 8px 16px;
+  font-size: 0.9em;
+  cursor: pointer;
+  user-select: none;
+  opacity: 0.7;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.tab-list label:hover {
+  opacity: 1;
+}
+.tab-panel {
+  display: none;
+  padding: 0 16px;
+}
+.tab-panel > :first-child {
+  margin-top: 12px;
+}
+.tab-panel > :last-child {
+  margin-bottom: 12px;
 }
 
 /* Brackets */

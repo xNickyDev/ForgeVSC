@@ -1,5 +1,14 @@
 # Change Log
 
+## v1.3.2 <sub>(November 28, 2026)</sub>
+
+### Added
+- Added "**ForgeVSC: Reset Metadata Cache**" command
+
+### Changed
+- Updated guides to the new metadata schema
+- Updated outdated documentation links
+
 ## v1.3.1 <sub>(November 07, 2026)</sub>
 
 ### Fixed

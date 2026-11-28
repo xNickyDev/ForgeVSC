@@ -38,31 +38,34 @@ jobs:
           test -s guides.json
 
       - name: Publish to metadata branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
           rm -rf .publish
           mkdir -p .publish
-          cp guides.json .publish/guides.json
 
           cd .publish
-          git init
-          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
 
-          if git fetch origin metadata 2>/dev/null; then
-            git checkout origin/metadata -- guides.json 2>/dev/null || true
+          if git ls-remote --exit-code --heads origin metadata > /dev/null 2>&1; then
+            git fetch --depth=1 origin metadata
+            git checkout FETCH_HEAD -- .
           fi
 
-          if [ -f guides.json ] && diff -q guides.json ../guides.json > /dev/null 2>&1; then
+          if [ -f v1/guides.json ] && cmp -s v1/guides.json ../guides.json; then
             echo "Data unchanged, skipping publish"
             exit 0
           fi
 
-          cp ../guides.json guides.json
+          mkdir -p v1
+          cp ../guides.json v1/guides.json
 
           git checkout --orphan metadata
           git add -A
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
           git commit -m "Update guides.json"
           git push -f origin metadata

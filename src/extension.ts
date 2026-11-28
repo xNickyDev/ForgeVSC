@@ -111,12 +111,20 @@ export const LooseFunctionPrefixRegex = new RegExp(String.raw`^\$${LooseOperator
 export const ConditionOperatorRegex = /==|!=|<=|>=|<|>/g
 export const InvalidOperatorRegex = /#.*!|@\[\].*!|@\[\].*#/
 
-export const DocsUrl = "https://docs.botforge.org/"
+export const DocsUrl = "https://docs.botforge.org"
 export const Languages = ["javascript", "typescript", "javascriptreact", "typescriptreact"]
 
 export const FunctionsStorageKey = "forgevsc.functionsCache.v1"
 export const EventsStorageKey = "forgevsc.eventsCache.v1"
-export const GuidesStorageKey = "forgevsc.guidesCache.v1"
+export const GuidesStorageKey = "forgevsc.guidesCache.v2"
+
+export type MetadataKind = "functions" | "events" | "guides"
+
+const MetadataStorageKeys: Record<MetadataKind, string> = {
+	functions: FunctionsStorageKey,
+	events: EventsStorageKey,
+	guides: GuidesStorageKey
+}
 
 export const OperatorInfo = {
 	"!": {
@@ -178,6 +186,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
 	if (Context.globalState.get(GuidesStorageKey)) {
 		await Context.globalState.update(GuidesStorageKey, undefined)
 	}
+	await clearMetadataCache("forgevsc.guidesCache.v1")
 
 	const config = await loadExtensionConfig()
 	isEnabled = isWorkspaceEnabled()
@@ -314,7 +323,6 @@ async function initialize(ctx: vscode.ExtensionContext) {
 
 /**
  * Reloads the extension configuration.
- * @returns 
  */
 async function reload() {
 	const oldKey = metadataCacheKey
@@ -378,7 +386,6 @@ async function reload() {
 /**
  * Converts the given value to an array.
  * @param value The value to convert.
- * @returns 
  */
 export function toArray(value?: string | string[]) {
 	if (!value) return []
@@ -390,7 +397,6 @@ export function toArray(value?: string | string[]) {
  * @param installed The names of the installed packages.
  * @param additional The names of the additional packages.
  * @param customPaths The custom functions folder paths.
- * @returns 
  */
 function buildCacheKey(installed: WorkspacePackage[], additional: string[] = [], customPaths?: string | string[]) {
 	return JSON.stringify({
@@ -457,8 +463,34 @@ export async function clearMetadataCache(storageKey: string) {
 }
 
 /**
+ * Resets the cached metadata of the given kinds, both on disk and in memory.
+ * @param kinds The metadata kinds to reset.
+ */
+export async function resetMetadata(kinds: MetadataKind[]) {
+	for (const kind of kinds) {
+		Logger.warn(`Resetting ${kind} metadata cache.`)
+		await clearMetadataCache(MetadataStorageKeys[kind])
+
+		if (kind === "functions") {
+			functions = null
+			functionsPromise = null
+		} else if (kind === "events") {
+			events = null
+			eventsPromise = null
+		} else {
+			guides = null
+			guidesPromise = null
+		}
+	}
+
+	if (kinds.includes("functions") || kinds.includes("events")) {
+		paths.clear()
+		pathsPromise.clear()
+	}
+}
+
+/**
  * Checks whether the current workspace is enabled.
- * @returns 
  */
 export function isWorkspaceEnabled() {
 	const folders = vscode.workspace.workspaceFolders
@@ -1008,7 +1040,7 @@ export async function fetchGuides(force: boolean = false) {
 		}
 	}
 
-	const url = "https://raw.githubusercontent.com/tryforge/ForgeVSC/refs/heads/metadata/guides.json"
+	const url = "https://raw.githubusercontent.com/tryforge/ForgeVSC/refs/heads/metadata/v1/guides.json"
 	const res = await fetch(url).catch((err) => {
 		const text = "Fetching guides failed: " + err
 		Logger.error(text)
@@ -1024,7 +1056,7 @@ export async function fetchGuides(force: boolean = false) {
 		return []
 	}
 
-	const data = await res.json() as GuideMetadata[]
+	const data: GuideMetadata[] = await res.json()
 	Logger.info(`Fetched metadata from ${data.length} guides.`)
 
 	await writeMetadataCache<GuideMetadata[]>(GuidesStorageKey, key, data)

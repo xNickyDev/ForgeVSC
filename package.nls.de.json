@@ -3,6 +3,7 @@
   "command.createConfig.title": "Konfigurationsdatei erstellen (.forgevsc.json)",
   "command.reloadFunctionMetadata.title": "Funktions-Metadaten abrufen. Mit Vorsicht verwenden!",
   "command.reloadGuideMetadata.title": "Leitfäden aktualisieren",
+  "command.resetMetadataCache.title": "Metadaten-Cache zurücksetzen",
   "command.searchGuides.title": "Leitfäden suchen",
   "command.openGuide.title": "Leitfaden öffnen",
   "command.createGuide.title": "Leitfaden erstellen",

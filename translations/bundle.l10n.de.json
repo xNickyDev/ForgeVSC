@@ -12,6 +12,7 @@
   "Event": "Event",
   "Important": "Wichtig",
   "Global": "Global",
+  "Official": "Offiziell",
   "Author": "Autor",
   "{0} min read": "{0} Min. Lesezeit",
   "Open in Docs": "In Docs öffnen",
@@ -48,6 +49,13 @@
   "Config file overwritten successfully!": "Konfigurationsdatei erfolgreich überschrieben!",
   "Successfully created config file!": "Konfigurationsdatei erfolgreich erstellt!",
   "Successfully fetched function metadata!": "Funktions-Metadaten erfolgreich abgerufen!",
+  "$(debug-restart) All Metadata": "$(debug-restart) Alle Metadaten",
+  "Functions, events and guides": "Funktionen, Events und Leitfäden",
+  "$(symbol-event) Event Metadata": "$(symbol-event) Event-Metadaten",
+  "$(book) Guide Metadata": "$(book) Leitfaden-Metadaten",
+  "Which metadata cache would you like to reset?": "Welchen Metadaten-Cache möchten Sie zurücksetzen?",
+  "Resetting metadata cache...": "Metadaten-Cache wird zurückgesetzt...",
+  "Successfully reset metadata cache!": "Metadaten-Cache erfolgreich zurückgesetzt!",
   "Deprecated": "Veraltet",
   "Experimental": "Experimentell"
 }
